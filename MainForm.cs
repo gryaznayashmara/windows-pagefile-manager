@@ -176,12 +176,30 @@ internal sealed class MainForm : Form
             WindowStyle = ProcessWindowStyle.Hidden
         };
         startInfo.ArgumentList.Add("-NoProfile");
+        startInfo.ArgumentList.Add("-NonInteractive");
         startInfo.ArgumentList.Add("-EncodedCommand");
         startInfo.ArgumentList.Add(encodedScript);
 
         try
         {
-            Process.Start(startInfo);
+            var process = Process.Start(startInfo);
+            if (process is null)
+                throw new InvalidOperationException("Не удалось запустить процесс настройки.");
+
+            process.WaitForExit();
+
+            if (process.ExitCode == 0)
+            {
+                MessageBox.Show(this,
+                    "Настройки сохранены. Перезагрузите компьютер, чтобы применить изменения.",
+                    "Готово", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            else
+            {
+                MessageBox.Show(this,
+                    "Не удалось изменить файл подкачки. Проверьте журналы Windows и права администратора.",
+                    "Ошибка", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
         catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
         {
@@ -191,29 +209,19 @@ internal sealed class MainForm : Form
         {
             MessageBox.Show(this, $"Не удалось запустить настройку: {ex.Message}", "Ошибка",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
-            return;
         }
-
-        MessageBox.Show(this,
-            "Windows запросит права администратора. После выполнения команды перезагрузите компьютер, " +
-            "чтобы применить настройки.",
-            "Настройка запущена", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
     private string? BuildPowerShellScript()
     {
-        var prefix = """
-            $ErrorActionPreference = 'Stop'
-            Add-Type -AssemblyName System.Windows.Forms
-            try {
-                $computer = Get-CimInstance -ClassName Win32_ComputerSystem
-            """;
+        var prefix = "$ErrorActionPreference = 'Stop'\n";
 
         string operation;
         if (_automatic.Checked)
         {
             operation = """
-                    Set-CimInstance -InputObject $computer -Property @{ AutomaticManagedPagefile = $true } | Out-Null
+                $computer = Get-CimInstance -ClassName Win32_ComputerSystem
+                Set-CimInstance -InputObject $computer -Property @{ AutomaticManagedPagefile = $true } | Out-Null
                 """;
         }
         else
@@ -236,29 +244,19 @@ internal sealed class MainForm : Form
 
             var driveLetter = char.ToUpperInvariant(choice.Root[0]);
             operation = $$"""
-                    Set-CimInstance -InputObject $computer -Property @{ AutomaticManagedPagefile = $false } | Out-Null
-                    $pagefilePath = '{{driveLetter}}:\pagefile.sys'
-                    $setting = Get-CimInstance -ClassName Win32_PageFileSetting -Filter "Name='$pagefilePath'"
-                    if ($null -eq $setting) {
-                        New-CimInstance -ClassName Win32_PageFileSetting -Property @{ Name = $pagefilePath; InitialSize = {{initial}}; MaximumSize = {{maximum}} } | Out-Null
-                    } else {
-                        Set-CimInstance -InputObject $setting -Property @{ InitialSize = {{initial}}; MaximumSize = {{maximum}} } | Out-Null
-                    }
+                $computer = Get-CimInstance -ClassName Win32_ComputerSystem
+                Set-CimInstance -InputObject $computer -Property @{ AutomaticManagedPagefile = $false } | Out-Null
+                $pagefilePath = '{{driveLetter}}:\pagefile.sys'
+                $setting = Get-CimInstance -ClassName Win32_PageFileSetting -Filter "Name='$pagefilePath'"
+                if ($null -eq $setting) {
+                    New-CimInstance -ClassName Win32_PageFileSetting -Property @{ Name = $pagefilePath; InitialSize = {{initial}}; MaximumSize = {{maximum}} } | Out-Null
+                } else {
+                    Set-CimInstance -InputObject $setting -Property @{ InitialSize = {{initial}}; MaximumSize = {{maximum}} } | Out-Null
+                }
                 """;
         }
 
-        var successText = _automatic.Checked
-            ? "Автоматическое управление файлом подкачки включено."
-            : "Размер файла подкачки сохранен.";
-        return prefix + "\n" + operation + $$"""
-                [System.Windows.Forms.MessageBox]::Show('{{successText}} Перезагрузите компьютер, чтобы применить изменения.',
-                    'Готово', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
-            } catch {
-                [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Не удалось изменить файл подкачки',
-                    [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
-                exit 1
-            }
-            """;
+        return prefix + operation;
     }
 
     private sealed record DriveChoice(string Root, string Display)
